@@ -43,6 +43,7 @@ python -m keyboard_typer   # 应能打开窗口
 | 加/改界面参数 | `constants.py`（默认值、范围）→ `settings.py`（解析）→ `app.py`（控件） |
 | 改界面排版或文案 | `src/keyboard_typer/app.py` |
 | 改自定义控件 | `src/keyboard_typer/widgets.py` |
+| 写某个版本的发布说明 | `docs/releases/vX.Y.Z.md` |
 
 **分层红线**：`engine` / `settings` / `hotkeys` 不允许 `import tkinter`；`win32_input.py` 之外不允许直接调用 `ctypes.windll` 或 `SendInput`。这两条保证了核心逻辑可测试、可移植。
 
@@ -119,7 +120,7 @@ PR 合并后请删除远端分支。
 python scripts/bump_version.py patch   # 或 minor / major / 3.2.0
 ```
 
-该脚本会同步修改 `__version__` 并把 `[Unreleased]` 的内容收进新版本段落。之后的构建与打 tag 流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+该脚本会同步修改 `__version__`、把 `[Unreleased]` 的内容收进新版本段落，并生成 `docs/releases/vX.Y.Z.md` 作为 GitHub Release 的正文草稿——发布页文案改这一份即可。之后的构建与打 tag 流程见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 ---
 

@@ -22,11 +22,24 @@
 python scripts/bump_version.py minor
 ```
 
-脚本会修改 `src/keyboard_typer/__init__.py` 的 `__version__`，并把 `CHANGELOG.md` 中 `[Unreleased]` 的内容收进新版本段落。
+脚本会修改 `src/keyboard_typer/__init__.py` 的 `__version__`，把 `CHANGELOG.md` 中 `[Unreleased]` 的内容收进新版本段落，并生成发布说明文件 `docs/releases/vX.Y.Z.md`。
 
-## 2. 补全变更日志
+## 2. 写发布说明
 
-编辑 `CHANGELOG.md` 新增的版本段落，按 `新增 / 变更 / 修复 / 移除` 分类，站在用户视角描述影响，而不是罗列 commit。
+两个文件分工不同：
+
+| 文件 | 给谁看 | 内容 |
+| --- | --- | --- |
+| `CHANGELOG.md` | 开发者、追溯历史 | 按 `新增 / 变更 / 修复 / 移除` 分类的完整流水账 |
+| `docs/releases/vX.Y.Z.md` | 下载页面的用户 | 一段概述 + 只看这个版本需要知道的变化 + 下载/校验方式 |
+
+发布说明文件由脚本从 CHANGELOG 段落生成草稿，直接改这一份即可，**不用回头动 CHANGELOG**。发版时工作流按以下顺序取正文，取到即用：
+
+1. `docs/releases/<tag>.md`（例如 `v3.2.0.md`）
+2. 没有该文件 → 用 `CHANGELOG.md` 里对应版本的段落
+3. 两者都没有 → 一句指向 CHANGELOG 的兜底文案
+
+文件里建议包含：一句「这个版本在解决什么」，然后 `### 新增 / ### 变更 / ### 修复`，最后保留脚本生成的下载与校验说明。
 
 ## 3. 本地验证
 
@@ -51,6 +64,11 @@ python -m keyboard_typer               # 手工冒烟
 - [ ] 录入中直接关闭窗口 → 窗口立即消失，目标窗口不再多出字符
 - [ ] 主窗口在后台时按 F6（文本为空）→ 不弹框、不抢焦点
 - [ ] 关闭「绕过输入法」后英文仍可输入
+- [ ] 纯文本录入结果与 3.1 一致（中文 / 英文 / emoji / 换行 / 重复 2 次）
+- [ ] 开启解析后 `{TAB}` 能跳到下一个字段、`{CTRL+A}` 能全选目标内容
+- [ ] 未知标记 `{FOO}` 按原文输入，确认框取消后一个字符都不发
+- [ ] 逐行模式跳过空行与 `#` 注释，行尾动作落在正确位置
+- [ ] 逐行模式中途停止后可从断点继续，已录入的行不重复
 
 ## 4. 构建
 
@@ -64,14 +82,14 @@ python scripts/build.py
 (Get-Item dist\keyboard-typer.exe).VersionInfo | Format-List ProductVersion, FileVersion, ProductName, LegalCopyright
 ```
 
-应能看到当前版本号（如 `3.1.0`）、`键盘录入模拟器`、`© 2026 Biana_Zheshe. MIT License.`。
+应能看到当前版本号（如 `3.2.0`）、`键盘录入模拟器`、`© 2026 Biana_Zheshe. MIT License.`。
 
 ## 5. 提交与打 tag
 
 ```bash
 git add -A
-git commit -m "chore(release): v3.1.0"
-git tag -a v3.1.0 -m "v3.1.0"
+git commit -m "chore(release): v3.2.0"
+git tag -a v3.2.0 -m "v3.2.0"
 git push && git push --follow-tags
 ```
 

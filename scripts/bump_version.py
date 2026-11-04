@@ -22,6 +22,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 INIT_FILE = ROOT / "src" / "keyboard_typer" / "__init__.py"
 CHANGELOG_FILE = ROOT / "CHANGELOG.md"
+RELEASE_NOTES_DIR = ROOT / "docs" / "releases"
+
+#: 每次发版自动附在发布说明末尾的信息，可按需修改
+RELEASE_FOOTER = """
+---
+
+**下载**：[`keyboard-typer.exe`](https://github.com/Biana0215/keyboard-typer/releases/latest/download/keyboard-typer.exe)（Windows 10 / 11，免安装）· 源码用户 `pip install -e .` 后运行 `python -m keyboard_typer`
+
+**校验**：与附件中的 `SHA256SUMS.txt` 比对
+"""
 
 VERSION_PATTERN = re.compile(r'__version__\s*=\s*"(?P<version>[^"]+)"')
 UNRELEASED = "## [Unreleased]"
@@ -68,6 +78,29 @@ def update_changelog(text: str, new_version: str, today: str) -> str:
     return f"{before}{UNRELEASED}\n\n## [{new_version}] - {today}\n\n{body}\n{rest}"
 
 
+def extract_section(changelog_text: str, version: str) -> str:
+    """取出 CHANGELOG 中某个版本的正文（不含标题行）。"""
+    pattern = re.compile(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", re.S | re.M)
+    match = pattern.search(changelog_text)
+    return match.group(1).strip() if match else ""
+
+
+def write_release_notes(version: str, changelog_text: str) -> Path:
+    """生成 ``docs/releases/vX.Y.Z.md``，作为 GitHub Release 正文的来源。
+
+    发布工作流会优先读这个文件，所以想改发布页文案只需要改它，
+    不必回头动 CHANGELOG。已存在时不会覆盖，避免冲掉手写内容。
+    """
+    body = extract_section(changelog_text, version) or PLACEHOLDER
+    target = RELEASE_NOTES_DIR / f"v{version}.md"
+    if target.exists():
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(body.rstrip("\n") + "\n" + RELEASE_FOOTER)
+    return target
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="自增版本号并同步 CHANGELOG")
     parser.add_argument("part", help="major / minor / patch 或 X.Y.Z")
@@ -98,8 +131,12 @@ def main(argv: list[str] | None = None) -> int:
         with path.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
 
+    notes_path = write_release_notes(new_version, new_changelog_text)
+    print(f"发布说明：{notes_path.relative_to(ROOT)}")
+
     print("\n已完成，后续步骤：")
-    print(f"  1. 编辑 CHANGELOG.md，补全 {new_version} 的变更条目")
+    print(f"  1. 编辑 {notes_path.relative_to(ROOT)}，写成面向用户的发布说明")
+    print(f"     （需要的话同步补全 CHANGELOG.md 的 {new_version} 段落）")
     print(f'  2. git add -A && git commit -m "chore(release): v{new_version}"')
     print(f'  3. git tag -a v{new_version} -m "v{new_version}" && git push --follow-tags')
     return 0
