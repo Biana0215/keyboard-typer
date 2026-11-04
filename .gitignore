@@ -21,6 +21,7 @@ _archive/
 *.log
 # 本地一键推送辅助脚本，只在本机使用
 推送到GitHub.bat
+同步到GitHub.bat
 
 # ---- 编辑器 / 系统 ----
 .idea/
