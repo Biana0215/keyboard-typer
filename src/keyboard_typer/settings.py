@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from .constants import (
     CHAR_DELAY_RANGE_MS,
+    COUNTDOWN_RANGE,
     DEFAULT_CHAR_DELAY_MS,
     DEFAULT_COUNTDOWN_SECONDS,
     DEFAULT_ENTER_DELAY_MS,
@@ -48,17 +49,17 @@ class TypingSettings:
         repeat: object,
         *,
         bypass_ime: bool = True,
-        countdown: int = DEFAULT_COUNTDOWN_SECONDS,
+        countdown: object = DEFAULT_COUNTDOWN_SECONDS,
     ) -> TypingSettings:
         return cls(
             char_delay_ms=parse_int(char_delay, DEFAULT_CHAR_DELAY_MS, CHAR_DELAY_RANGE_MS),
             enter_delay_ms=parse_int(enter_delay, DEFAULT_ENTER_DELAY_MS, ENTER_DELAY_RANGE_MS),
             repeat=parse_int(repeat, DEFAULT_REPEAT, REPEAT_RANGE),
             bypass_ime=bool(bypass_ime),
-            countdown=max(0, int(countdown)),
+            countdown=parse_int(countdown, DEFAULT_COUNTDOWN_SECONDS, COUNTDOWN_RANGE),
         )
 
-    def to_job(self, text: str) -> TypingJob:
+    def to_job(self, text: str, *, lock_target: bool = True) -> TypingJob:
         return TypingJob(
             text=text,
             char_delay=self.char_delay_ms / 1000.0,
@@ -66,4 +67,27 @@ class TypingSettings:
             repeat=self.repeat,
             countdown=self.countdown,
             bypass_ime=self.bypass_ime,
+            lock_target=lock_target,
         )
+
+
+@dataclass(frozen=True)
+class ResumePoint:
+    """一次录入的断点快照：正文 + 参数 + 位置。
+
+    只存在于内存里，不落盘、不进日志；进程退出即消失。
+    """
+
+    text: str
+    settings: TypingSettings
+    offset: int
+    total: int
+
+    @property
+    def can_resume(self) -> bool:
+        """``0 < offset < total`` 才值得提供续录；等于 total 说明已经录完。"""
+        return 0 < self.offset < self.total
+
+    def matches(self, text: str, settings: TypingSettings) -> bool:
+        """正文与参数都没变，才能按这个断点续录。"""
+        return text == self.text and settings == self.settings

@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from keyboard_typer.engine import CHAR, ENTER, build_strokes
+import tracemalloc
+
+import pytest
+
+from keyboard_typer.engine import (
+    CHAR,
+    ENTER,
+    build_strokes,
+    count_strokes,
+    iter_strokes,
+    normalized_text,
+)
 
 
 def kinds(text: str, repeat: int = 1) -> list[str]:
@@ -49,3 +60,99 @@ def test_enter_stroke_flag() -> None:
     strokes = build_strokes("a\n")
     assert strokes[1].is_enter is True
     assert strokes[0].is_enter is False
+
+
+# ------------------------------------------------------------------ 归一化
+def test_normalized_text_unifies_all_line_breaks() -> None:
+    assert normalized_text("a\r\nb\rc\nd") == "a\nb\nc\nd"
+    assert normalized_text("") == ""
+    assert normalized_text("没有换行") == "没有换行"
+
+
+# ------------------------------------------------------------------ 总数
+@pytest.mark.parametrize(
+    ("text", "repeat"),
+    [
+        ("", 0),
+        ("", 1),
+        ("", 3),
+        ("abc", 0),
+        ("abc", 1),
+        ("abc", 2),
+        ("abc", 9999),
+        ("a\r\nb", 2),
+        ("a\rb", 3),
+        ("a\nb", 5),
+        ("a\n", 2),
+        ("a\n", 9999),
+        ("a\r", 2),
+        ("a\r\n", 3),
+        ("\r\n", 2),
+        ("\n", 4),
+        ("  ", 2),
+        ("中英混排😀", 7),
+    ],
+)
+def test_count_strokes_matches_build_strokes(text: str, repeat: int) -> None:
+    assert count_strokes(text, repeat) == len(build_strokes(text, repeat))
+
+
+def test_count_strokes_uses_formula_for_large_jobs() -> None:
+    """大任务只验证公式，不真的展开列表。"""
+    text = "x" * 10_000
+    # 正文不以换行结尾：每轮之间补一个回车，共 repeat-1 个
+    assert count_strokes(text, 9_999) == 10_000 * 9_999 + 9_998
+    # 正文以换行结尾：不再补分隔回车
+    assert count_strokes(text + "\n", 9_999) == 10_001 * 9_999
+    assert count_strokes(text, 1) == 10_000
+    assert count_strokes("", 9_999) == 0
+
+
+# ------------------------------------------------------------------ 惰性迭代
+@pytest.mark.parametrize(
+    ("text", "repeat"),
+    [("", 1), ("", 2), ("ab", 1), ("a\r\nb", 3), ("a\n", 2), ("a\r", 2), ("  x  ", 4)],
+)
+def test_iter_strokes_equals_build_strokes(text: str, repeat: int) -> None:
+    assert list(iter_strokes(text, repeat)) == build_strokes(text, repeat)
+
+
+@pytest.mark.parametrize("offset", list(range(8)))
+def test_iter_strokes_offset_yields_suffix(offset: int) -> None:
+    # "ab" × 3 = a b ⏎ a b ⏎ a b，共 8 个击键，覆盖「从分隔符之后开始」
+    expected = build_strokes("ab", 3)[offset:]
+    assert list(iter_strokes("ab", 3, start=offset)) == expected
+
+
+@pytest.mark.parametrize("offset", list(range(7)))
+def test_iter_strokes_offset_with_trailing_newline(offset: int) -> None:
+    # 正文以换行结尾时不补分隔回车：a b ⏎ a b ⏎
+    expected = build_strokes("ab\n", 2)[offset:]
+    assert list(iter_strokes("ab\n", 2, start=offset)) == expected
+
+
+def test_iter_strokes_offset_at_or_beyond_total_yields_nothing() -> None:
+    assert list(iter_strokes("ab", 2, start=5)) == []
+    assert list(iter_strokes("ab", 2, start=999)) == []
+    assert list(iter_strokes("", 1, start=0)) == []
+
+
+def test_iter_strokes_rejects_negative_offset() -> None:
+    with pytest.raises(ValueError):
+        list(iter_strokes("ab", 1, start=-1))
+
+
+def test_iter_strokes_is_lazy() -> None:
+    """取第一个击键时不应该把整个重复序列展开成列表。"""
+    already_tracing = tracemalloc.is_tracing()
+    if not already_tracing:
+        tracemalloc.start()
+    try:
+        iterator = iter_strokes("x" * 1_000, 9_999)
+        next(iterator)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not already_tracing:
+            tracemalloc.stop()
+    # 若真的展开，约 1000 万击键 ≈ 80 MB；这里给出足够宽松的上限
+    assert peak < 4 * 1024 * 1024

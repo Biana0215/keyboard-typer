@@ -16,15 +16,57 @@ class KeyboardBackend(Protocol):
     """向系统注入按键、并读取按键状态的抽象接口。"""
 
     def send_char(self, char: str, *, bypass_ime: bool = True) -> bool:
-        """输入单个字符，成功返回 ``True``。"""
+        """输入单个字符，成功返回 ``True``。
+
+        完全没投递返回 ``False``（可以重试）；只投递了一部分则抛
+        :class:`PartialInjectionError`（不能重试）。
+        """
         ...
 
     def send_enter(self) -> bool:
-        """输入一次回车键，成功返回 ``True``。"""
+        """输入一次回车键，语义与 :meth:`send_char` 相同。"""
         ...
 
     def is_key_down(self, vk: int) -> bool:
         """判断某个虚拟键当前是否处于按下状态（用于全局热键）。"""
+        ...
+
+
+class PartialInjectionError(RuntimeError):
+    """一次击键只投递了一部分事件。
+
+    继续重试会把前一半按键重复发一遍（甚至留下按住的修饰键），所以这种
+    情况必须中止本轮录入，交给用户判断现场怎么收拾。
+    """
+
+    def __init__(self, inserted: int, total: int) -> None:
+        self.inserted = inserted
+        self.total = total
+        super().__init__(f"部分按键已投递（{inserted}/{total}），已停止以避免重复")
+
+
+@runtime_checkable
+class WindowProbe(Protocol):
+    """读取前台窗口信息的抽象接口，用于录入期间锁定目标窗口。
+
+    只按进程 ID 判断「是不是同一个目标」：同一个程序换窗口（对话框、UWP
+    重新挂载）不应被当成切窗，所以不比较窗口句柄。
+    """
+
+    def foreground_window(self) -> int:
+        """返回当前前台窗口句柄；没有前台窗口时返回 ``0``。"""
+        ...
+
+    def window_process_id(self, hwnd: int) -> int:
+        """返回窗口所属进程 ID；句柄无效时返回 ``0``。"""
+        ...
+
+    def window_title(self, hwnd: int) -> str:
+        """返回窗口标题，用于向用户说明焦点切到了哪里。"""
+        ...
+
+    def integrity_level(self, pid: int) -> int | None:
+        """返回进程的完整性级别 RID；拿不到时返回 ``None``。"""
         ...
 
 

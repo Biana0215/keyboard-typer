@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from keyboard_typer.backend import KeyboardBackend
-from keyboard_typer.engine import EngineCallbacks, TypingEngine, TypingJob, TypingState
+from keyboard_typer.constants import MAX_INPUT_CHARS, MAX_STROKES
+from keyboard_typer.engine import (
+    EngineCallbacks,
+    TypingEngine,
+    TypingJob,
+    TypingState,
+    count_strokes,
+)
 from tests.support import FakeBackend, wait_until
 
 
@@ -199,3 +208,68 @@ def test_engine_can_run_again_after_finish() -> None:
     assert engine.start(make_job("b")) is True
     assert wait_until(lambda: engine.state is TypingState.FINISHED)
     assert backend.text == "ab"
+
+
+def test_progress_total_matches_count_strokes() -> None:
+    progress: list[tuple[int, int]] = []
+    engine = TypingEngine(
+        FakeBackend(), EngineCallbacks(on_progress=lambda i, t: progress.append((i, t)))
+    )
+
+    engine.start(make_job("a\nb", repeat=3))
+    assert wait_until(lambda: engine.state is TypingState.FINISHED)
+
+    total = count_strokes("a\nb", 3)
+    assert total == 11  # a b ⏎ ×3，中间再补两个分隔回车
+    assert progress[0] == (1, total)
+    assert progress[-1] == (total, total)
+
+
+def test_start_rejects_text_over_input_limit() -> None:
+    engine = TypingEngine(FakeBackend())
+
+    assert engine.start(make_job("x" * (MAX_INPUT_CHARS + 1))) is False
+    assert engine.state is TypingState.IDLE
+    assert engine.is_active is False
+
+
+def test_start_rejects_strokes_over_limit_without_confirmation() -> None:
+    engine = TypingEngine(FakeBackend())
+
+    # 10 字 × 200001 次，用公式构造超限任务，不实际展开列表
+    assert engine.start(make_job("x" * 10, repeat=MAX_STROKES // 10 + 1)) is False
+    assert engine.state is TypingState.IDLE
+    assert engine.is_active is False
+
+
+def test_start_allows_oversize_job_after_confirmation() -> None:
+    engine = TypingEngine(FakeBackend())
+    job = make_job("x" * 10, repeat=MAX_STROKES // 10 + 1)
+
+    assert engine.start(job, confirmed=True) is True
+    engine.stop()
+    assert wait_until(lambda: engine.state is TypingState.STOPPED)
+
+
+def test_wait_returns_true_before_any_start() -> None:
+    assert TypingEngine(FakeBackend()).wait(0.5) is True
+
+
+def test_wait_returns_after_stop() -> None:
+    engine = TypingEngine(FakeBackend())
+    engine.start(make_job("x" * 2000, char_delay=0.01))
+
+    engine.stop()
+    started = time.monotonic()
+    assert engine.wait(0.5) is True
+    assert time.monotonic() - started < 0.5
+
+
+def test_wait_times_out_while_still_running() -> None:
+    engine = TypingEngine(FakeBackend())
+    engine.start(make_job("x" * 2000, char_delay=0.05))
+
+    assert engine.wait(0.01) is False
+
+    engine.stop()
+    assert engine.wait(1.0) is True

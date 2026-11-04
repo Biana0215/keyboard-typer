@@ -60,6 +60,12 @@ def test_to_job_converts_ms_to_seconds() -> None:
     assert job.bypass_ime is False
 
 
+def test_to_job_passes_lock_target() -> None:
+    settings = TypingSettings()
+    assert settings.to_job("x").lock_target is True
+    assert settings.to_job("x", lock_target=False).lock_target is False
+
+
 def test_typing_settings_is_immutable() -> None:
     settings = TypingSettings()
     with pytest.raises(FrozenInstanceError):

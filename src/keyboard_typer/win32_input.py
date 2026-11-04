@@ -1,4 +1,4 @@
-"""Win32 ``SendInput`` 封装 —— 本项目唯一直接调用系统 API 的模块。
+"""Win32 ``SendInput`` 封装 —— 本项目唯一注入按键的模块。
 
 两种注入模式：
 
@@ -19,6 +19,8 @@ import ctypes
 import sys
 from ctypes import wintypes
 
+from . import win32_window
+from .backend import PartialInjectionError
 from .constants import VK_RETURN, VK_SHIFT
 
 INPUT_KEYBOARD = 1
@@ -120,17 +122,31 @@ def _unicode_event(scan_code: int, flags: int) -> _INPUT:
     return event
 
 
-def _send(events: list[_INPUT]) -> bool:
-    """一次性投递按键序列，全部成功才返回 True。"""
+def _send(events: list[_INPUT]) -> int:
+    """一次性投递按键序列，返回实际插入的事件数。"""
     if not events:
-        return True
+        return 0
     buffer = (_INPUT * len(events))(*events)
-    sent = _user32_lib().SendInput(
+    inserted = _user32_lib().SendInput(
         len(events),
         ctypes.cast(buffer, ctypes.POINTER(_INPUT)),
         ctypes.sizeof(_INPUT),
     )
-    return sent == len(events)
+    return int(inserted)
+
+
+def _dispatch(events: list[_INPUT]) -> bool:
+    """投递一批事件：一个都没进返回 ``False``，部分进则抛异常。
+
+    部分成功时不能重试——前一半事件已经在系统输入队列里，重发会重复输入，
+    还可能留下按住的修饰键。
+    """
+    inserted = _send(events)
+    if inserted == 0:
+        return False
+    if inserted < len(events):
+        raise PartialInjectionError(inserted, len(events))
+    return True
 
 
 # ------------------------------------------------------------------ 后端实现
@@ -147,10 +163,23 @@ class Win32KeyboardBackend:
         return self._send_physical(char)
 
     def send_enter(self) -> bool:
-        return _send([_key_event(VK_RETURN, 0), _key_event(VK_RETURN, KEYEVENTF_KEYUP)])
+        return _dispatch([_key_event(VK_RETURN, 0), _key_event(VK_RETURN, KEYEVENTF_KEYUP)])
 
     def is_key_down(self, vk: int) -> bool:
         return bool(_user32_lib().GetAsyncKeyState(vk) & 0x8000)
+
+    # -------------------------------------------------- WindowProbe（只读查询）
+    def foreground_window(self) -> int:
+        return win32_window.foreground_window()
+
+    def window_process_id(self, hwnd: int) -> int:
+        return win32_window.window_process_id(hwnd)
+
+    def window_title(self, hwnd: int) -> str:
+        return win32_window.window_title(hwnd)
+
+    def integrity_level(self, pid: int) -> int | None:
+        return win32_window.integrity_level(pid)
 
     # -------------------------------------------------------------- 内部实现
     def _send_unicode(self, char: str) -> bool:
@@ -165,7 +194,7 @@ class Win32KeyboardBackend:
         for unit in units:
             events.append(_unicode_event(unit, 0))
             events.append(_unicode_event(unit, KEYEVENTF_KEYUP))
-        return _send(events)
+        return _dispatch(events)
 
     def _send_physical(self, char: str) -> bool:
         scan = _user32_lib().VkKeyScanW(char)
@@ -184,4 +213,4 @@ class Win32KeyboardBackend:
         events.append(_key_event(vk, KEYEVENTF_KEYUP))
         if shift_state & 0b001:
             events.append(_key_event(VK_SHIFT, KEYEVENTF_KEYUP))
-        return _send(events)
+        return _dispatch(events)
