@@ -1,0 +1,74 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "keyboard-typer"
+dynamic = ["version"]
+description = "把文本按设定节奏逐字输入到任意 Windows 窗口的桌面小工具（零第三方依赖）"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Biana_Zheshe" }]
+keywords = ["keyboard", "automation", "sendinput", "tkinter", "windows", "typing", "ime"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Desktop Environment",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "ruff>=0.5", "pyinstaller>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/Biana0215/keyboard-typer"
+Repository = "https://github.com/Biana0215/keyboard-typer"
+Issues = "https://github.com/Biana0215/keyboard-typer/issues"
+Changelog = "https://github.com/Biana0215/keyboard-typer/blob/main/CHANGELOG.md"
+"Release Notes" = "https://github.com/Biana0215/keyboard-typer/releases"
+
+[project.gui-scripts]
+keyboard-typer = "keyboard_typer.__main__:main"
+
+[tool.hatch.version]
+path = "src/keyboard_typer/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/keyboard_typer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error::DeprecationWarning:keyboard_typer.*"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["_archive", "build", "dist", "*.md", "**/*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # bugbear
+    "SIM", # simplify
+]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["T201"]
