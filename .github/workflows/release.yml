@@ -41,11 +41,48 @@ jobs:
           "SHA256 ($([IO.Path]::GetFileName($file))) = $hash" | Out-File -Encoding utf8 dist/SHA256SUMS.txt
           "大小：$size MB" | Out-File -Append -Encoding utf8 dist/SHA256SUMS.txt
 
+      - name: Prepare release notes
+        shell: python
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          import os, pathlib, re
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag.lstrip("vV")
+          out = pathlib.Path("build/release_body.md")
+          out.parent.mkdir(parents=True, exist_ok=True)
+
+          # 优先级：docs/releases/<tag>.md > CHANGELOG 对应段落 > 兜底文案
+          body, source = "", ""
+          for candidate in (
+              pathlib.Path(f"docs/releases/{tag}.md"),
+              pathlib.Path(f"docs/releases/v{version}.md"),
+              pathlib.Path(f"docs/releases/{version}.md"),
+          ):
+              if candidate.exists():
+                  body, source = candidate.read_text(encoding="utf-8").strip(), str(candidate)
+                  break
+
+          if not body:
+              changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+              pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+              match = re.search(pattern, changelog, re.S | re.M)
+              if match:
+                  body, source = match.group(1).strip(), "CHANGELOG.md"
+
+          if not body:
+              body, source = f"See CHANGELOG.md for {version}.", "fallback"
+
+          out.write_text(body + "\n", encoding="utf-8")
+          print(f"release notes: {source} ({len(body)} chars)")
+
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
+          # 正文来自 docs/releases/<tag>.md（没有则回退到 CHANGELOG 段落）
+          body_path: build/release_body.md
           files: |
             dist/keyboard-typer.exe
             dist/SHA256SUMS.txt
-          generate_release_notes: true
           draft: false
