@@ -22,11 +22,15 @@
 | 逐字模拟输入 | 基于 Win32 `SendInput`，与真实键盘事件同源，不依赖剪贴板 |
 | 绕过输入法 | 用 `KEYEVENTF_UNICODE` 直接投递字符，中英文混排、符号、emoji 都不会被输入法拦截 |
 | 真实按键模式 | 关闭「绕过输入法」后改用 `VkKeyScanW` 翻译虚拟键，适配只认真实按键的窗口 |
-| 节奏可调 | 每字间隔、回车间隔、重复次数均可设置，最小可到 0 ms |
-| 全流程可控 | 开始前 5 秒倒计时（留出切换窗口的时间），运行中可暂停 / 继续 / 停止 |
+| 节奏可调 | 每字间隔、回车间隔、重复次数、倒计时均可设置，最小可到 0 ms |
+| 目标窗口锁定 | 倒计时结束时记住目标进程；录入中切到别的程序自动暂停，状态栏提示切到了哪里，切回后按 F7 继续 |
+| 断点续录 | 停止或中断后可从下一个击键继续，已输入的部分不会重复；改过正文或参数则从头开始 |
+| 规模可见 | 参数区实时显示「共 N 字 · 预计 M 分 S 秒」；正文超过 20 万字直接拒绝，预计击键超过 200 万次先确认 |
+| 失败可控 | 单个按键完全没投递时自动重试 2 次；只投递了一部分则立即停止并说明，避免重复输入 |
+| 权限预检 | 目标以管理员身份运行时提前提示，并可一键以管理员身份重启本程序 |
+| 全流程可控 | 开始前可调倒计时（0–30 秒，默认 5 秒），运行中可暂停 / 继续 / 停止，状态栏显示进度与剩余时间 |
 | 全局热键 | `F6` 开始、`F7` 暂停继续、`ESC` 停止，无需切回主窗口 |
-| 失败可见 | 目标窗口权限更高导致注入被拦截时会统计次数，而不是静默丢字 |
-| 零第三方依赖 | 只用标准库（`tkinter` + `ctypes`），单文件 exe 约 11 MB |
+| 零第三方依赖 | 只用标准库（`tkinter` + `ctypes`），单文件 exe 约 9 MB |
 
 ---
 
@@ -36,7 +40,7 @@
 
 1. 打开 [Releases](https://github.com/Biana0215/keyboard-typer/releases) 下载最新的 `keyboard-typer.exe`。
 2. 双击运行。若出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
-3. 在文本框粘贴内容 → 调整间隔 → 点「开始录入」→ 在 5 秒倒计时内切到目标输入框并点好光标。
+3. 在文本框粘贴内容 → 调整间隔与倒计时 → 点「开始录入」→ 在倒计时内切到目标输入框并点好光标。
 
 ### 方式二：从源码运行
 
@@ -64,20 +68,26 @@ python -m keyboard_typer
 | 每字间隔 | 50 ms | 0 – 2000 | 两个字符之间的等待时间；太快可能被目标程序丢字 |
 | 回车间隔 | 150 ms | 0 – 5000 | 换行与轮次之间的等待时间 |
 | 重复次数 | 1 | 1 – 9999 | 整段内容重复录入的次数，轮次之间自动补一个回车 |
+| 倒计时 | 5 秒 | 0 – 30 | 点开始后留给你切换窗口的时间；0 表示立刻开始 |
 | 绕过输入法 | 开启 | 开 / 关 | 开启时用 Unicode 注入；关闭时发送真实虚拟键序列 |
 
 | 快捷键 | 作用 |
 | --- | --- |
-| `F6` | 开始录入 |
-| `F7` | 暂停 / 继续 |
-| `ESC` | 停止录入（不会关闭程序） |
+| `F6` | 开始录入（主窗口不在前台时不会弹框打扰目标窗口） |
+| `F7` | 暂停 / 继续；因切窗自动暂停时，先切回目标窗口再按 |
+| `ESC` | 停止录入（不会关闭程序），停止后可从断点继续 |
 
 几个细节：
 
 - 文本中的 `\r\n`、`\n`、`\r` 都按一次回车处理，不会产生双换行。
 - 重复录入时，若正文本身以换行结尾，轮次之间不再额外补回车，避免多出空行。
 - 倒计时期间「暂停」不可用——此时还没开始发送按键。
-- 状态栏会显示 `录入中… 120/540` 这样的进度。
+- 录入期间切到别的程序会自动暂停，并在状态栏与倒计时行提示；切回目标窗口后按 F7 继续。同一个程序的对话框、UWP 重新挂载不会被误判成切窗。
+- 点「开始录入」后如果没切窗（前台还是本程序），倒计时结束会直接中止并提示，不会把正文敲进自己的输入框。
+- 停止、中断或权限拦截后，若已输入了一部分，状态栏下方会出现「从第 N 个击键继续（共 M）」；改动正文或任意参数会让这个按钮消失。
+- 录入期间源文本只读、「清空文本」禁用，避免录到一半内容被改掉。
+- 参数区会实时显示 `共 120 字 · 预计 10 秒`，方便判断任务规模（正文或参数改动后防抖 250 ms 刷新）。
+- 状态栏会显示 `录入中… 120/540 · 约剩 6 秒` 这样的进度，完成或停止后自动换成结果。
 
 ---
 
@@ -95,7 +105,7 @@ python -m keyboard_typer
 ```
 
 - **引擎与界面解耦**：`TypingEngine` 只依赖 `KeyboardBackend` 协议，可注入假后端做单元测试。
-- **线程模型**：所有按键由后台线程发送，tkinter 主线程只负责界面；后台回调通过 `root.after(0, ...)` 切回主线程。
+- **线程模型**：所有按键由后台线程发送，tkinter 主线程只负责界面；后台回调只把事件放进队列，主线程每 33 ms 批量取出，进度事件只保留最新一条。
 - **热键**：用 `GetAsyncKeyState` 轮询做按下沿检测，不注册系统热键，因此不会抢占其它程序的热键。
 - **为什么不再用 pynput**：pynput 是第三方依赖且内部会额外起监听线程；2.0 起改为直接调用 `SendInput`，既能零依赖，也能精确控制「一次注入 N 个按键」的原子性。
 
@@ -113,9 +123,11 @@ keyboard-typer/
 │   ├── app.py                 # 主窗口：界面装配 + 事件编排
 │   ├── engine.py              # 录入引擎：击键展开、线程调度、状态机
 │   ├── backend.py             # 键盘后端协议 + 工厂
-│   ├── win32_input.py         # SendInput / GetAsyncKeyState 封装（唯一系统调用层）
+│   ├── win32_input.py         # SendInput / GetAsyncKeyState 封装（唯一注入层）
+│   ├── win32_window.py        # 只读的前台窗口 / 进程 ID / 完整性级别查询
 │   ├── hotkeys.py             # 全局热键轮询与边沿检测
 │   ├── settings.py            # 界面参数解析与校验
+│   ├── pump.py                # 后台线程 → 主线程的事件泵
 │   ├── widgets.py             # 带右键菜单的 Text 控件
 │   └── constants.py           # 默认值、取值范围、字体配色、虚拟键码
 ├── tests/                     # pytest 单元测试（不依赖 Windows API）
@@ -153,7 +165,11 @@ python scripts/build.py   # 构建 dist/keyboard-typer.exe
 ## 兼容性与已知限制
 
 - **仅支持 Windows 10 / 11**：核心依赖 `SendInput`、`VkKeyScanW`、`GetAsyncKeyState`。
-- **权限边界（UIPI）**：无法向以管理员身份运行的窗口注入按键。若必须如此，请右键以管理员身份运行本程序。
+- **权限边界（UIPI）**：无法向以管理员身份运行的窗口注入按键。程序会在倒计时结束时预检，直接提示并提供「以管理员身份重启」。
+- **切窗暂停按进程判断**：同一个程序里的不同输入框无法区分；只要前台还属于目标进程，录入就会继续。
+- **断点只在内存里**：停止后可以续录，但关闭程序后断点即丢失（不落盘、不记录正文）。
+- **预计耗时是估算**：按设定的间隔线性外推，和实际速度可能有偏差——系统计时精度、目标程序卡顿、重试都会让实际更慢，小间隔时尤其明显。
+- **停止只保证「不再发送」**：小间隔高速录入时按 ESC，已经进入系统输入队列的按键仍会陆续落到目标窗口（实测 0 ms 下约 0.5–1 秒内排空）。这是 `SendInput` 的固有行为，无法撤回。
 - **不适用场景**：UAC 安全桌面、锁屏界面、部分带反作弊的游戏、某些远程桌面/虚拟机的特殊输入通道。
 - **真实按键模式的限制**：需要 `Ctrl` / `Alt` 组合才能打出的字符会自动回退为 Unicode 注入。
 - **不模拟鼠标**，只发键盘事件。
@@ -165,6 +181,12 @@ python scripts/build.py   # 构建 dist/keyboard-typer.exe
 
 **点了开始却没有任何输入？**
 确认倒计时结束后光标确实位于目标输入框内；确认目标程序不是管理员权限；尝试关闭「绕过输入法」改用真实按键模式。
+
+**为什么录到一半自己停了？**
+你切到了别的程序（按进程判断）。切回目标窗口后按 F7 继续；如果不想锁定目标窗口，可以在参数区取消勾选。
+
+**「从第 N 个击键继续」按钮不见了？**
+改动正文或任意参数都会让断点失效——续录只对「同一段正文、同一组参数」有效。
 
 **中文/特殊符号输出异常？**
 保持「绕过输入法」开启。关闭后字符会走键盘布局翻译，布局不匹配时可能出错。
@@ -196,7 +218,8 @@ python scripts/build.py   # 构建 dist/keyboard-typer.exe
 
 - Built on Win32 `SendInput`; no clipboard, no third-party runtime dependencies.
 - IME bypass via `KEYEVENTF_UNICODE` (default) or real virtual-key mode via `VkKeyScanW`.
-- Hotkeys: `F6` start, `F7` pause/resume, `ESC` stop. A 5-second countdown gives you time to switch windows.
+- Locks onto the target process when the countdown ends: switching to another app pauses typing automatically, switch back and press `F7` to continue. Stops or interruptions can be resumed from the breakpoint.
+- Hotkeys: `F6` start, `F7` pause/resume, `ESC` stop. The countdown is configurable (0–30 s, default 5 s) and the status bar shows progress plus an ETA.
 - Requires Windows 10/11 and Python 3.9+ (only for running from source).
 
 Download the latest `keyboard-typer.exe` from [Releases](https://github.com/Biana0215/keyboard-typer/releases). Licensed under MIT.

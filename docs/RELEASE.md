@@ -44,6 +44,12 @@ python -m keyboard_typer               # 手工冒烟
 - [ ] 重复次数 > 1 时段落之间只隔一个回车
 - [ ] `F6` 开始、`F7` 暂停/继续、`ESC` 停止
 - [ ] 倒计时期间切换窗口，按键落在目标窗口
+- [ ] 录入中切到别的程序 → 自动暂停；切回目标窗口按 F7 → 从断点继续、不重复
+- [ ] 停止后出现「从第 N 个击键继续」，点击后只补发剩余部分
+- [ ] 目标窗口以管理员身份运行 → 提示权限不足且一个字符都不发
+- [ ] 纯空白 / 纯换行文本可以正常录入
+- [ ] 录入中直接关闭窗口 → 窗口立即消失，目标窗口不再多出字符
+- [ ] 主窗口在后台时按 F6（文本为空）→ 不弹框、不抢焦点
 - [ ] 关闭「绕过输入法」后英文仍可输入
 
 ## 4. 构建
@@ -58,14 +64,14 @@ python scripts/build.py
 (Get-Item dist\keyboard-typer.exe).VersionInfo | Format-List ProductVersion, FileVersion, ProductName, LegalCopyright
 ```
 
-应能看到 `3.0.0`、`键盘录入模拟器`、`© 2026 Biana_Zheshe. MIT License.`。
+应能看到当前版本号（如 `3.1.0`）、`键盘录入模拟器`、`© 2026 Biana_Zheshe. MIT License.`。
 
 ## 5. 提交与打 tag
 
 ```bash
 git add -A
-git commit -m "chore(release): v3.0.0"
-git tag -a v3.0.0 -m "v3.0.0"
+git commit -m "chore(release): v3.1.0"
+git tag -a v3.1.0 -m "v3.1.0"
 git push && git push --follow-tags
 ```
 

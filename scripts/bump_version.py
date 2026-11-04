@@ -91,8 +91,12 @@ def main(argv: list[str] | None = None) -> int:
         print("--dry-run：未写入任何文件。")
         return 0
 
-    INIT_FILE.write_text(new_init_text, encoding="utf-8")
-    CHANGELOG_FILE.write_text(new_changelog_text, encoding="utf-8")
+    # 显式 newline="\n"：Windows 上 write_text 默认会把 \n 换成 \r\n，与仓库的
+    # .gitattributes（eol=lf）不一致，还会让下一次 diff 出现整文件改动。
+    # 注意 Path.write_text 的 newline 参数要 Python 3.10+，这里保持 3.9 兼容写法。
+    for path, content in ((INIT_FILE, new_init_text), (CHANGELOG_FILE, new_changelog_text)):
+        with path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
 
     print("\n已完成，后续步骤：")
     print(f"  1. 编辑 CHANGELOG.md，补全 {new_version} 的变更条目")
