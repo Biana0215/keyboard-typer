@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from collections.abc import Sequence
 from ctypes import wintypes
 
 from . import win32_window
 from .backend import PartialInjectionError
-from .constants import VK_RETURN, VK_SHIFT
+from .constants import VK_MODIFIER_ORDER, VK_RETURN, VK_SHIFT
 
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
@@ -149,6 +150,18 @@ def _dispatch(events: list[_INPUT]) -> bool:
     return True
 
 
+def _ordered_modifiers(mods: Sequence[int]) -> list[int]:
+    """把修饰键按 Ctrl → Alt → Shift → Win 排好，不认识的键保持传入顺序。
+
+    固定顺序是为了让目标窗口看到的按键流与真人操作一致；松开时整体逆序，
+    否则先松 Ctrl 会把 ``Ctrl+A`` 变成两次单独的按键。
+    """
+    given = list(mods)
+    ordered = [vk for vk in VK_MODIFIER_ORDER if vk in given]
+    ordered.extend(vk for vk in given if vk not in VK_MODIFIER_ORDER)
+    return ordered
+
+
 # ------------------------------------------------------------------ 后端实现
 class Win32KeyboardBackend:
     """基于 ``SendInput`` 的 :class:`~keyboard_typer.backend.KeyboardBackend` 实现。"""
@@ -164,6 +177,20 @@ class Win32KeyboardBackend:
 
     def send_enter(self) -> bool:
         return _dispatch([_key_event(VK_RETURN, 0), _key_event(VK_RETURN, KEYEVENTF_KEYUP)])
+
+    def send_key(self, vk: int, mods: Sequence[int] = ()) -> bool:
+        """按下并松开一个虚拟键（可带修饰键），整批一次投递。
+
+        修饰键先按固定顺序按下，主键按下再松开，最后逆序松开修饰键——整组
+        事件一次 ``SendInput``，目标窗口不会看到「修饰键已按、主键还没到」
+        的中间态。
+        """
+        modifiers = _ordered_modifiers(mods)
+        events = [_key_event(mod, 0) for mod in modifiers]
+        events.append(_key_event(vk, 0))
+        events.append(_key_event(vk, KEYEVENTF_KEYUP))
+        events.extend(_key_event(mod, KEYEVENTF_KEYUP) for mod in reversed(modifiers))
+        return _dispatch(events)
 
     def is_key_down(self, vk: int) -> bool:
         return bool(_user32_lib().GetAsyncKeyState(vk) & 0x8000)

@@ -9,6 +9,7 @@ import pytest
 
 from keyboard_typer.constants import CLEAR_CONFIRM_CHARS
 from keyboard_typer.engine import TypingState
+from keyboard_typer.keymap import VK_TAB
 from tests.support import FakeBackend
 
 # tkinter 与依赖它的模块在无图形 / 未编译 tkinter 的环境（例如 CI 的
@@ -202,3 +203,233 @@ def test_estimate_label_refreshes_after_debounce(root: tk.Tk) -> None:
     app.delay_var.set("0")
     app.enter_delay_var.set("0")
     assert run_until(root, lambda: app.estimate_var.get().endswith("预计 0 秒"))
+
+
+# ------------------------------------------------------------------ 解析开关
+def test_parse_keys_is_off_by_default(root: tk.Tk) -> None:
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+
+    assert app.parse_keys_var.get() is False
+    assert app._read_settings().parse_keys is False
+
+
+def test_parse_switch_flows_into_settings(root: tk.Tk) -> None:
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+
+    app.parse_keys_var.set(True)
+
+    assert app._read_settings().parse_keys is True
+
+
+def test_marker_hint_shows_only_when_parsing_is_off(root: tk.Tk) -> None:
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.text.insert("1.0", "a{TAB}b")
+
+    assert run_until(root, lambda: app._marker_hint_visible)
+    assert app.marker_hint_var.get() == "检测到 1 个按键标记，当前按原样输入"
+
+    app.parse_keys_var.set(True)
+    assert run_until(root, lambda: not app._marker_hint_visible)
+
+
+def test_start_with_parsing_sends_key_steps(root: tk.Tk, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module, "DEFAULT_COUNTDOWN_SECONDS", 0)
+    backend = FakeBackend()
+    app = app_module.KeyboardTyperApp(root, backend=backend)
+    app.text.insert("1.0", "a{TAB}b")
+    app.parse_keys_var.set(True)
+
+    app.start_typing()
+
+    assert run_until(root, lambda: app.engine.state is TypingState.FINISHED)
+    assert backend.chars == ["a", "b"]
+    assert backend.keys == [(VK_TAB, ())]
+    assert backend.enters == 0
+
+
+def test_start_with_parsing_asks_before_unknown_markers(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "DEFAULT_COUNTDOWN_SECONDS", 0)
+    answers = [False]
+    titles: list[str] = []
+
+    def fake_askyesno(title: str, *_args: object, **_kwargs: object) -> bool:
+        titles.append(title)
+        return answers[0]
+
+    monkeypatch.setattr(app_module.messagebox, "askyesno", fake_askyesno)
+    backend = FakeBackend()
+    app = app_module.KeyboardTyperApp(root, backend=backend)
+    app.text.insert("1.0", "{FOO}")
+    app.parse_keys_var.set(True)
+
+    app.start_typing()
+    assert titles == ["标记无法识别"]
+    assert app.engine.state is TypingState.IDLE  # 用户取消，一击不发
+
+    answers[0] = True
+    app.start_typing()
+    assert run_until(root, lambda: app.engine.state is TypingState.FINISHED)
+    assert backend.text == "{FOO}"  # 未知标记按原样输入
+
+
+def test_preview_uses_current_text_and_settings(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[object] = []
+    monkeypatch.setattr(app_module, "show_preview", lambda _parent, data: captured.append(data))
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.text.insert("1.0", "a{TAB}{WAIT 500}")
+    app.parse_keys_var.set(True)
+
+    app.open_preview()
+
+    data = captured[0]
+    assert data.total_actions == 3
+    assert data.warnings == ()
+    assert data.note == ""
+
+    app.parse_keys_var.set(False)
+    app.open_preview()
+    assert captured[1].note == app_module.PREVIEW_PARSE_OFF_NOTE
+
+
+def test_preview_panel_can_be_created(root: tk.Tk) -> None:
+    data = app_module.build_preview(
+        app_module.parse_script("a{TAB}"),
+        char_delay=0.05,
+        enter_delay=0.15,
+    )
+
+    window = app_module.show_preview(root, data)
+
+    assert window.winfo_exists()
+    window.destroy()
+
+
+# ------------------------------------------------------------------ 逐行模式
+def test_line_mode_defaults_to_block_and_disables_line_widgets(root: tk.Tk) -> None:
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+
+    assert app.mode_var.get() == app_module.MODE_BLOCK
+    assert str(app.line_action_box.cget("state")) == "disabled"
+    assert str(app.line_wait_spin.cget("state")) == "disabled"
+
+    app.mode_var.set(app_module.MODE_LINE)
+
+    assert str(app.line_action_box.cget("state")) == "normal"
+    assert str(app.skip_blank_check.cget("state")) == "normal"
+
+
+def test_line_mode_estimate_shows_lines_and_actions(root: tk.Tk) -> None:
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.text.insert("1.0", "a\nb")
+    app.mode_var.set(app_module.MODE_LINE)
+    app.line_action_var.set("回车")
+
+    assert run_until(root, lambda: app.estimate_var.get().startswith("2 行 / 3 个动作"))
+
+
+def test_start_in_line_mode_types_each_line_with_its_action(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "DEFAULT_COUNTDOWN_SECONDS", 0)
+    backend = FakeBackend()
+    app = app_module.KeyboardTyperApp(root, backend=backend)
+    app.text.insert("1.0", "a\nb\n# 跳过这行\nc")
+    app.mode_var.set(app_module.MODE_LINE)
+    app.line_action_var.set("回车")
+
+    app.start_typing()
+
+    assert run_until(root, lambda: app.engine.state is TypingState.FINISHED)
+    assert backend.chars == ["a", "b", "c"]
+    assert backend.enters == 2  # 三行之间各一个回车，最后一行不执行动作
+
+
+def test_line_mode_with_nothing_to_type_does_not_start(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shown: list[tuple[object, ...]] = []
+
+    def fake_showinfo(*args: object, **_kwargs: object) -> None:
+        shown.append(args)
+
+    monkeypatch.setattr(app_module.messagebox, "showinfo", fake_showinfo)
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.text.insert("1.0", "# 只有注释\n\n")
+    app.mode_var.set(app_module.MODE_LINE)
+
+    app.start_typing()
+
+    assert shown and "没有可录入" in str(shown[0][1])
+    assert app.engine.state is TypingState.IDLE
+
+
+def test_line_mode_rejects_unknown_action(root: tk.Tk, monkeypatch: pytest.MonkeyPatch) -> None:
+    errors: list[tuple[object, ...]] = []
+
+    def fake_showerror(*args: object, **_kwargs: object) -> None:
+        errors.append(args)
+
+    monkeypatch.setattr(app_module.messagebox, "showerror", fake_showerror)
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.text.insert("1.0", "a\nb")
+    app.mode_var.set(app_module.MODE_LINE)
+    app.line_action_var.set("NOT_A_KEY")
+
+    app.start_typing()
+
+    assert errors and "未知的逐行动作" in str(errors[0][1])
+    assert app.engine.state is TypingState.IDLE
+
+
+def test_line_event_updates_the_countdown_line(root: tk.Tk) -> None:
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.engine._set_state(TypingState.TYPING)
+
+    app._dispatch_event(app_module.EVENT_LINE, (2, 5))
+
+    assert app.countdown_var.get() == "第 2/5 行"
+
+
+def test_preview_in_line_mode_shows_line_actions(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[object] = []
+    monkeypatch.setattr(app_module, "show_preview", lambda _parent, data: captured.append(data))
+    app = app_module.KeyboardTyperApp(root, backend=FakeBackend())
+    app.text.insert("1.0", "a\nb")
+    app.mode_var.set(app_module.MODE_LINE)
+    app.line_action_var.set("回车")
+
+    app.open_preview()
+
+    data = captured[0]
+    assert [row.label for row in data.rows] == ['"a"', "ENTER", '"b"']
+    assert data.total_actions == 3
+
+
+def test_resume_in_line_mode_uses_action_offset(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "DEFAULT_COUNTDOWN_SECONDS", 0)
+    backend = FakeBackend()
+    app = app_module.KeyboardTyperApp(root, backend=backend)
+    content = "a\nb\nc"
+    app.text.insert("1.0", content)
+    app.mode_var.set(app_module.MODE_LINE)
+    app.line_action_var.set("回车")
+
+    settings = app._read_settings()
+    prepared = app._prepare_program(content, settings)
+    app._job_total = prepared.total
+    app._resume_point = app_module.ResumePoint(content, settings, offset=2, total=prepared.total)
+
+    app.resume_typing()
+
+    assert run_until(root, lambda: app.engine.state is TypingState.FINISHED)
+    # 跳过 a 与它后面的回车，从第二行继续
+    assert backend.chars == ["b", "c"]
+    assert backend.enters == 1

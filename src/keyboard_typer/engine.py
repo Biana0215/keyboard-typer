@@ -2,12 +2,17 @@
 
 职责边界：
 
-* 把文本 + 重复次数展开成精确的击键序列（:func:`build_strokes`）。
-* 在后台线程里按节奏投递，支持暂停 / 继续 / 停止。
+* 把文本 + 重复次数展开成 Step 程序（:func:`build_program` 的流式版本）。
+* 在后台线程里按节奏投递每一步，支持暂停 / 继续 / 停止。
 * 通过回调把状态变化告知上层，自己不碰 tkinter，也不假设在主线程执行。
 
 因为只依赖 :class:`~keyboard_typer.backend.KeyboardBackend` 协议和可注入的
 ``sleep``，这里的行为可以在任何平台上用假后端完整测试。
+
+数据结构（``Stroke`` / ``Step`` / ``TypingJob``）与「正文 → Step 程序」的展开规则
+定义在 :mod:`keyboard_typer.model`；本模块重新导出其中的数据类型与计数函数，
+``from keyboard_typer.engine import Stroke, TypingJob`` 这类既有写法不受影响。
+状态机 :class:`TypingState` 归本模块所有。
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import contextlib
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Literal
@@ -24,19 +29,31 @@ from typing import Callable, Literal
 from .backend import KeyboardBackend, PartialInjectionError, WindowProbe
 from .constants import (
     DEFAULT_CHAR_DELAY_MS,
-    DEFAULT_COUNTDOWN_SECONDS,
     DEFAULT_ENTER_DELAY_MS,
-    DEFAULT_REPEAT,
     DEFAULT_RETRIES,
     DEFAULT_RETRY_DELAY_MS,
     MAX_INPUT_CHARS,
     MAX_STROKES,
     TARGET_INTEGRITY_MESSAGE,
     TARGET_IS_SELF_MESSAGE,
+    VK_RETURN,
 )
-
-CHAR = "char"
-ENTER = "enter"
+from .model import (
+    CHAR,
+    ENTER,
+    STEP_KEY,
+    STEP_TEXT,
+    STEP_WAIT,
+    Step,
+    Stroke,
+    TypingJob,
+    count_repeated,
+    iter_program,
+    iter_repeated,
+    key_step,
+    normalized_text,
+    text_step,
+)
 
 
 class TypingState(str, Enum):
@@ -51,38 +68,13 @@ class TypingState(str, Enum):
     FAILED = "failed"
 
 
-@dataclass(frozen=True)
-class Stroke:
-    """一次击键动作。"""
-
-    kind: str  # CHAR 或 ENTER
-    char: str = ""
-
-    @property
-    def is_enter(self) -> bool:
-        return self.kind == ENTER
-
-
-def normalized_text(text: str) -> str:
-    """把 ``\\r\\n`` / ``\\r`` 统一成 ``\\n``。
-
-    击键展开、总数计算、断点续录的下标都基于归一化后的文本，集中到这里可以
-    避免各处各写一遍 ``replace`` 而出现不一致。
-    """
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
-def _stroke_for(char: str) -> Stroke:
-    """把单个字符翻译成一次击键：换行是回车，其余是字符。"""
-    return Stroke(ENTER) if char == "\n" else Stroke(CHAR, char)
-
-
 def _count_normalized(length: int, ends_with_newline: bool, repeat: int) -> int:
     """按归一化后的长度计算击键总数。
 
-    这是「总数」的唯一公式来源：:func:`count_strokes` 与 :func:`iter_strokes`
-    都调它，保证两者不会各算一套。轮次分隔符只在正文不以换行结尾时补，
-    且只补在第二轮到最后一轮之前。
+    :func:`count_strokes` 与 :func:`estimate_seconds` 都调它，保证「总数」与
+    「预计耗时」不会各算一套。轮次分隔符只在正文不以换行结尾时补，且只补在
+    第二轮到最后一轮之前；流式展开的同一套规则在
+    :func:`keyboard_typer.model.iter_program` 里，两边由测试对齐。
     """
     if length == 0:
         return 0
@@ -127,39 +119,67 @@ def estimate_seconds(
     return max(0.0, chars * char_delay + enters * enter_delay)
 
 
+def step_seconds(step: Step, char_delay: float, enter_delay: float) -> float:
+    """一个 Step 全部动作的标称耗时（不含重试、暂停与系统开销）。
+
+    文本按字符数算，按键按 ``repeat`` 算，等待用它自己的秒数；回车用回车间隔，
+    其余按键用字符间隔——与执行时的节奏（见 ``_delay_for``）是同一套规则。
+    """
+    if step.kind == STEP_TEXT:
+        return len(step.text) * char_delay
+    if step.kind == STEP_KEY:
+        per_action = enter_delay if step.vk == VK_RETURN else char_delay
+        return per_action * max(0, step.repeat)
+    if step.kind == STEP_WAIT:
+        return max(0.0, step.seconds)
+    raise ValueError(f"未知的 Step 类型：{step.kind!r}")
+
+
+def estimate_program_seconds(
+    program: Iterable[Step],
+    char_delay: float,
+    enter_delay: float,
+    repeat: int = 1,
+    *,
+    ends_with_newline: bool = False,
+) -> float:
+    """估算整段程序（含重复轮次与轮次分隔回车）需要多少秒。
+
+    与 :func:`estimate_seconds` 的区别是输入已经是 Step 程序：解析过的按键与
+    等待都按真实动作计算，预览面板与剩余时间都用它。
+    """
+    per_round = sum(step_seconds(step, char_delay, enter_delay) for step in program)
+    rounds = max(1, repeat)
+    separators = 0 if ends_with_newline or rounds <= 1 else rounds - 1
+    return max(0.0, per_round * rounds + separators * enter_delay)
+
+
 def iter_strokes(text: str, repeat: int = 1, start: int = 0) -> Iterator[Stroke]:
     """惰性产出击键序列，等价于 ``build_strokes(text, repeat)[start:]``。
 
     内存占用与文本长度相关，与 ``repeat`` 无关；``start`` 用于断点续录，
     表示「从第几个击键开始」（0 表示从头）。``start`` 为负抛 ``ValueError``，
     超出总数时产出空序列。
+
+    展开规则现在只有 :func:`keyboard_typer.model.iter_program` 一份，这里只把
+    Step 逐个翻译成 ``Stroke``，避免两套「轮次 + 分隔回车」逻辑各自漂移。
     """
     if start < 0:
         raise ValueError(f"start 不能为负数：{start}")
 
-    normalized = normalized_text(text)
-    length = len(normalized)
-    repeat = max(1, repeat)
-    ends_with_newline = normalized.endswith("\n")
-    if start >= _count_normalized(length, ends_with_newline, repeat):
-        return
-
-    # 轮次之间的分隔回车；正文本身以换行结尾时不再补，避免多出空行
-    separator = 0 if ends_with_newline else 1
-    index = 0  # 当前轮次第一个击键在全局序列中的下标
-    for round_index in range(repeat):
-        if round_index and separator:
-            if index >= start:
-                yield Stroke(ENTER)
-            index += 1
-        if index + length <= start:
-            index += length
-            continue
-        # 第一轮可能从正文中间开始；后续轮次的 offset 会被夹回 0
-        offset = max(0, start - index)
-        for position in range(offset, length):
-            yield _stroke_for(normalized[position])
-        index += length
+    index = 0
+    for step in iter_program(text, repeat):
+        if step.kind == STEP_TEXT:
+            for char in step.text:
+                index += 1
+                if index > start:
+                    yield Stroke(CHAR, char)
+        elif step.kind == STEP_KEY:
+            # iter_program 只产出回车键；按键 Step 的其余类型不在这个兼容路径里
+            for _ in range(step.repeat):
+                index += 1
+                if index > start:
+                    yield Stroke(ENTER)
 
 
 def build_strokes(text: str, repeat: int = 1) -> list[Stroke]:
@@ -174,20 +194,6 @@ def build_strokes(text: str, repeat: int = 1) -> list[Stroke]:
     :func:`count_strokes` 与 :func:`iter_strokes`。
     """
     return list(iter_strokes(text, repeat))
-
-
-@dataclass(frozen=True)
-class TypingJob:
-    """一次录入任务的全部参数（时间单位为秒）。"""
-
-    text: str
-    char_delay: float = DEFAULT_CHAR_DELAY_MS / 1000
-    enter_delay: float = DEFAULT_ENTER_DELAY_MS / 1000
-    repeat: int = DEFAULT_REPEAT
-    countdown: int = DEFAULT_COUNTDOWN_SECONDS
-    bypass_ime: bool = True
-    #: 是否锁定开始时的目标窗口；为真且提供了 probe 时，焦点漂移会自动暂停
-    lock_target: bool = True
 
 
 @dataclass(frozen=True)
@@ -224,6 +230,8 @@ class EngineCallbacks:
     on_state: Callable[[TypingState], None] | None = None
     on_countdown: Callable[[int], None] | None = None
     on_progress: Callable[[int, int], None] | None = None
+    #: 逐行模式：每开始一行触发一次，参数是行号与总行数（均从 1 开始）
+    on_line: Callable[[int, int], None] | None = None
     on_error: Callable[[str], None] | None = None
     #: 目标窗口失焦时触发一次，参数是当前抢走焦点的窗口标题
     on_target_lost: Callable[[str], None] | None = None
@@ -245,6 +253,44 @@ def compare_integrity(
     if target_rid > self_rid:
         return "blocked"
     return "ok"
+
+
+def _atomic_steps(step: Step) -> Iterator[Step]:
+    """把一步拆成「一次只发一个字符 / 一次按键」的最小动作。
+
+    文本 Step 一律逐字符发送（即使它带了多个字符），按键 Step 按 ``repeat``
+    展开，``wait`` 原样返回；执行循环因此只处理单动作，不必逐类判断。
+    """
+    if step.kind == STEP_TEXT:
+        if len(step.text) == 1:
+            yield step
+            return
+        for char in step.text:
+            yield text_step(char)
+    elif step.kind == STEP_KEY:
+        if step.repeat == 1:
+            yield step
+            return
+        for _ in range(step.repeat):
+            yield key_step(step.vk, step.mods)
+    elif step.kind == STEP_WAIT:
+        yield step
+    else:
+        raise ValueError(f"未知的 Step 类型：{step.kind!r}")
+
+
+def _delay_for(action: Step, job: TypingJob) -> float:
+    """一个**动作**之后的等待时间（不是整个 Step 的耗时）。
+
+    文本与普通按键用字符间隔，回车用回车间隔，等待动作用自身秒数；传进来的
+    都是拆分后的单动作，所以这里不乘字符数或重复次数——整步耗时才用
+    :func:`step_seconds`。
+    """
+    if action.kind == STEP_WAIT:
+        return max(0.0, action.seconds)
+    if action.kind == STEP_KEY and action.vk == VK_RETURN:
+        return job.enter_delay
+    return job.char_delay
 
 
 class TypingEngine:
@@ -278,7 +324,7 @@ class TypingEngine:
         self._target: _Target | None = None
         #: 本次失焦是否已经提示过，避免每个字符都触发 on_target_lost
         self._target_lost = False
-        #: 下一个待处理击键的全局下标（0 表示从头），供断点续录使用
+        #: 下一个待处理动作的全局下标（0 表示从头），供断点续录使用
         self._cursor = 0
 
     # ------------------------------------------------------------ 只读状态
@@ -303,19 +349,35 @@ class TypingEngine:
 
     @property
     def resume_offset(self) -> int:
-        """下一个待处理击键的全局下标，用于断点续录。
+        """下一个待处理动作的全局下标，用于断点续录。
 
         ``0`` 表示从头；等于总数表示已经录完。停止或失败后读到的是断点，
-        成功完成后读到的是总数。
+        成功完成后读到的是总数。``wait`` 也占一个动作，因此下标与「第几个
+        字符」不总相同——它始终是「第几个动作」。
         """
         return self._cursor
 
     # ------------------------------------------------------------ 控制接口
-    def start(self, job: TypingJob, *, offset: int = 0, confirmed: bool = False) -> bool:
+    def start(
+        self,
+        job: TypingJob,
+        *,
+        offset: int = 0,
+        confirmed: bool = False,
+        program: Sequence[Step] | None = None,
+        line_starts: Sequence[int] | None = None,
+    ) -> bool:
         """启动任务；文本为空、offset 越界、超过上限或已在运行时返回 ``False``。
 
-        ``offset`` 是断点位置（下一个待处理击键的全局下标），``0`` 表示从头；
+        ``offset`` 是断点位置（下一个待处理动作的全局下标），``0`` 表示从头；
         必须满足 ``0 <= offset < 总数``，等于总数说明已经录完，没有可做的事。
+
+        ``program`` 是已经解析好的单轮程序（界面开启「解析按键标记」或逐行模式
+        时传入）。为 ``None`` 时按正文逐字符展开，行为与没有这些功能时完全一致；
+        传入程序时，重复轮次由 :func:`~keyboard_typer.model.iter_repeated` 负责。
+
+        ``line_starts`` 是逐行模式下每行第一个动作的 0 基下标；提供时会在每行
+        开始时回调 ``on_line``，断点续录会从断点所在的行开始报。
 
         ``confirmed`` 只给界面在用户确认「超大任务」之后使用：默认情况下引擎
         自己也会拒绝超限任务，不允许只靠界面拦截。
@@ -327,10 +389,18 @@ class TypingEngine:
                 # 上一轮线程可能刚走到 finally，稍等一下避免状态串台
                 self._thread.join(timeout=0.2)
 
-            # 只做计数，不展开列表：主线程的耗时与文本长度线性相关、与 repeat 无关
-            if len(normalized_text(job.text)) > MAX_INPUT_CHARS:
+            normalized = normalized_text(job.text)
+            if len(normalized) > MAX_INPUT_CHARS:
                 return False
-            total = count_strokes(job.text, job.repeat)
+            # 逐行模式的正文用 splitlines 切过，行尾换行已被丢掉，不能再用它
+            # 判断「本轮是否已经以回车结束」——轮次之间固定补一个回车
+            ends_with_newline = False if line_starts is not None else normalized.endswith("\n")
+            # 总数用公式算，不遍历动作：解析程序按「单轮 × 轮次」推，纯文本走
+            # count_strokes；否则 20 万字 × 9999 次会在拦截之前先卡十几分钟
+            if program is None:
+                total = count_strokes(job.text, job.repeat)
+            else:
+                total = count_repeated(program, job.repeat, ends_with_newline=ends_with_newline)
             if total == 0:
                 return False
             if total > MAX_STROKES and not confirmed:
@@ -345,7 +415,7 @@ class TypingEngine:
             self._cursor = offset
             self._thread = threading.Thread(
                 target=self._run,
-                args=(job, total, offset),
+                args=(job, total, offset, program, line_starts),
                 name="typing-worker",
                 daemon=True,
             )
@@ -394,10 +464,17 @@ class TypingEngine:
         return not thread.is_alive()
 
     # ------------------------------------------------------------ 线程主体
-    def _run(self, job: TypingJob, total: int, offset: int) -> None:
+    def _run(
+        self,
+        job: TypingJob,
+        total: int,
+        offset: int,
+        program: Sequence[Step] | None,
+        line_starts: Sequence[int] | None,
+    ) -> None:
         final_state = TypingState.FINISHED
         try:
-            completed = self._execute(job, total, offset)
+            completed = self._execute(job, total, offset, program, line_starts)
             if not completed:
                 final_state = TypingState.STOPPED
         except _PrivilegeBlocked as exc:
@@ -422,7 +499,14 @@ class TypingEngine:
             self._resume.set()
             self._set_state(final_state)
 
-    def _execute(self, job: TypingJob, total: int, offset: int) -> bool:
+    def _execute(
+        self,
+        job: TypingJob,
+        total: int,
+        offset: int,
+        program: Sequence[Step] | None,
+        line_starts: Sequence[int] | None,
+    ) -> bool:
         if job.countdown > 0:
             self._set_state(TypingState.COUNTDOWN)
             for remaining in range(job.countdown, 0, -1):
@@ -441,43 +525,71 @@ class TypingEngine:
 
         self._set_state(TypingState.TYPING)
 
-        for index, stroke in enumerate(
-            iter_strokes(job.text, job.repeat, start=offset), start=offset + 1
-        ):
-            while True:
-                if not self._wait_while_paused():
+        if program is None:
+            steps: Iterable[Step] = iter_program(job.text, job.repeat)
+        else:
+            steps = iter_repeated(
+                program,
+                job.repeat,
+                ends_with_newline=(
+                    False if line_starts is not None else normalized_text(job.text).endswith("\n")
+                ),
+            )
+
+        index = 0
+        # 逐行模式：游标先跳到断点所在的行（不补发之前的行），之后每跨一行报一次
+        line_cursor = 0
+        if line_starts:
+            while line_cursor + 1 < len(line_starts) and line_starts[line_cursor + 1] <= offset:
+                line_cursor += 1
+
+        for step in steps:
+            for action in _atomic_steps(step):
+                index += 1
+                if index <= offset:
+                    # 断点续录：已经发出去的动作不再重放，也不产生进度
+                    continue
+                while True:
+                    if not self._wait_while_paused():
+                        return False
+                    # 每次动作前确认焦点还在目标进程；不是则暂停，等用户切回后按 F7
+                    if self._target is None or self._target_matches():
+                        break
+                    self._pause_for_target()
+
+                if line_starts:
+                    # 每行的第一个动作之前报一次行号；空行导致的重叠下标一次补完
+                    while line_cursor < len(line_starts) and line_starts[line_cursor] <= index - 1:
+                        self._emit("on_line", line_cursor + 1, len(line_starts))
+                        line_cursor += 1
+
+                if action.kind != STEP_WAIT:
+                    if self._send_step(action, job):
+                        self._sent += 1
+                    else:
+                        self._failed += 1
+
+                # 先推进游标再回调，回调里读到的断点与进度一致
+                self._cursor = index
+                self._emit("on_progress", index, total)
+
+                if not self._sleep_interruptible(_delay_for(action, job)):
                     return False
-                # 每次击键前确认焦点还在目标进程；不是则暂停，等用户切回后按 F7
-                if self._target is None or self._target_matches():
-                    break
-                self._pause_for_target()
-            delay = job.enter_delay if stroke.is_enter else job.char_delay
-            ok = self._send_stroke(stroke, job)
-
-            if ok:
-                self._sent += 1
-            else:
-                self._failed += 1
-            # 先推进游标再回调，回调里读到的断点与进度一致
-            self._cursor = index
-            self._emit("on_progress", index, total)
-
-            if not self._sleep_interruptible(delay):
-                return False
         return True
 
-    def _send_stroke(self, stroke: Stroke, job: TypingJob) -> bool:
-        """投递一个击键；完全没投递时按配置重试。
+    def _send_step(self, step: Step, job: TypingJob) -> bool:
+        """投递一个最小动作；完全没投递时按配置重试。
 
-        ``PartialInjectionError`` 不在这里处理：已经投递出去的那部分按键是收不回来
-        的，重发只会重复输入，必须直接冒泡到 ``_run`` 中止本轮。
+        ``wait`` 不会走到这里——它没有按键可发。``PartialInjectionError`` 也不在
+        这里处理：已经投递出去的那部分按键是收不回来的，重发只会重复输入，
+        必须直接冒泡到 ``_run`` 中止本轮。
         """
         attempts = self._retries + 1
         for attempt in range(attempts):
-            if stroke.is_enter:
-                ok = self._backend.send_enter()
+            if step.kind == STEP_KEY:
+                ok = self._backend.send_key(step.vk, step.mods)
             else:
-                ok = self._backend.send_char(stroke.char, bypass_ime=job.bypass_ime)
+                ok = self._backend.send_char(step.text, bypass_ime=job.bypass_ime)
             if ok:
                 return True
             if attempt + 1 < attempts:

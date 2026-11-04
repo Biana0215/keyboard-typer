@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 
@@ -25,6 +26,16 @@ class KeyboardBackend(Protocol):
 
     def send_enter(self) -> bool:
         """输入一次回车键，语义与 :meth:`send_char` 相同。"""
+        ...
+
+    def send_key(self, vk: int, mods: Sequence[int] = ()) -> bool:
+        """按下并松开一个虚拟键，可附带同时按住的修饰键。
+
+        ``mods`` 是修饰键的虚拟键码集合；按下顺序由实现固定（Ctrl → Alt →
+        Shift → Win），松开时逆序，整批一次投递，避免目标窗口看到半个组合键。
+        返回值语义与 :meth:`send_char` 相同：完全没投递返回 ``False``，
+        只投递了一部分抛 :class:`PartialInjectionError`。
+        """
         ...
 
     def is_key_down(self, vk: int) -> bool:

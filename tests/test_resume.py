@@ -6,7 +6,7 @@ import pytest
 
 from keyboard_typer.constants import DEFAULT_CHAR_DELAY_MS
 from keyboard_typer.engine import EngineCallbacks, TypingEngine, TypingJob, TypingState
-from keyboard_typer.settings import ResumePoint, TypingSettings
+from keyboard_typer.settings import MODE_LINE, LineSettings, ResumePoint, TypingSettings
 from tests.support import FakeBackend, wait_until
 
 
@@ -138,3 +138,19 @@ def test_resume_point_matches_only_same_text_and_settings() -> None:
     assert point.matches("hello", TypingSettings(repeat=2)) is False
     assert point.matches("hello", TypingSettings(bypass_ime=False)) is False
     assert point.matches("hello", TypingSettings(char_delay_ms=DEFAULT_CHAR_DELAY_MS + 10)) is False
+
+
+def test_resume_point_is_invalidated_by_parse_switch() -> None:
+    """解析开关一变，击键序列可能完全不同，断点不能复用。"""
+    point = ResumePoint("hello", TypingSettings(), 3, 5)
+
+    assert point.matches("hello", TypingSettings(parse_keys=True)) is False
+
+
+def test_resume_point_is_invalidated_by_line_settings() -> None:
+    """模式或行尾动作一变，动作下标就对不上了。"""
+    point = ResumePoint("hello", TypingSettings(), 3, 5)
+
+    assert point.matches("hello", TypingSettings(mode=MODE_LINE)) is False
+    assert point.matches("hello", TypingSettings(line=LineSettings(wait_ms=10))) is False
+    assert point.matches("hello", TypingSettings(line=LineSettings(act_on_last=True))) is False

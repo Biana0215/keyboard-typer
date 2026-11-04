@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Callable
 
 from keyboard_typer.backend import PartialInjectionError
+from keyboard_typer.constants import VK_RETURN
 
 
 class FakeBackend:
@@ -16,6 +17,9 @@ class FakeBackend:
     ``fail_chars``     始终投递失败的字符
     ``fail_attempts``  字符 → 前 N 次投递失败（用于重试测试）
     ``partial_chars``  投递这些字符时抛 ``PartialInjectionError``（模拟部分成功）
+
+    ``chars`` 只记字符，``keys`` 记 ``(vk, mods)``，``enters`` 是为了兼容既有断言
+    单独留的回车计数——``send_key(VK_RETURN)`` 与 ``send_enter()`` 都算一次回车。
     """
 
     def __init__(
@@ -26,6 +30,7 @@ class FakeBackend:
         partial_chars: Iterable[str] | None = None,
     ) -> None:
         self.chars: list[str] = []
+        self.keys: list[tuple[int, tuple[int, ...]]] = []
         self.enters = 0
         self.fail_chars = set(fail_chars or ())
         self.fail_attempts = dict(fail_attempts or {})
@@ -45,6 +50,14 @@ class FakeBackend:
 
     def send_enter(self) -> bool:
         self.enters += 1
+        return True
+
+    def send_key(self, vk: int, mods: Sequence[int] = ()) -> bool:
+        self.keys.append((vk, tuple(mods)))
+        if vk == VK_RETURN and not mods:
+            # 纯回车与 send_enter 同义：委托过去，既有的「回车失败/抛异常」测试
+            # 不必因为引擎改用 send_key 而重写
+            return self.send_enter()
         return True
 
     def is_key_down(self, vk: int) -> bool:
