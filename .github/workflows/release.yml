@@ -3,7 +3,9 @@ name: Release
 on:
   push:
     tags:
+      # 注意：GitHub 的 tag 过滤区分大小写，只写 "v*" 时 V3.0.0 不会触发
       - "v*"
+      - "V*"
   workflow_dispatch:
 
 permissions:
