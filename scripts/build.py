@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import re
@@ -35,6 +36,22 @@ SPEC = ROOT / "packaging" / "keyboard_typer.spec"
 TEMPLATE = ROOT / "packaging" / "version_info.txt.in"
 BUILD_DIR = ROOT / "build"
 DIST_DIR = ROOT / "dist"
+
+
+def ensure_utf8_stdio() -> None:
+    """把标准输出/错误切到 UTF-8。
+
+    GitHub Actions 的 Windows runner 把 stdout 接到管道后，Python 不再按 UTF-8
+    输出，而是用系统代码页（cp1252）。此时打印任何中文都会抛
+    ``UnicodeEncodeError``，表现为构建脚本 1 秒内失败、PyInstaller 根本没启动。
+    本地在 Git Bash 里跑通常不会触发，所以这个问题只在 CI 上暴露。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:  # pragma: no cover - 仅老版本 Python
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def version_tuple(version: str) -> tuple[int, int, int]:
@@ -74,6 +91,8 @@ def sha256_of(path: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdio()
+
     parser = argparse.ArgumentParser(description="构建 keyboard-typer 单文件 exe")
     parser.add_argument("--name", default="keyboard-typer", help="产物文件名（不含扩展名）")
     parser.add_argument("--no-clean", action="store_true", help="跳过 PyInstaller --clean")
@@ -81,6 +100,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if sys.platform != "win32":
         print("构建 exe 需要 Windows 环境。", file=sys.stderr)
+        return 1
+
+    try:
+        import PyInstaller  # noqa: F401
+    except ImportError:
+        print('未安装 PyInstaller。请先执行：pip install -e ".[dev]"', file=sys.stderr)
         return 1
 
     version_file = render_version_file(args.name)
@@ -101,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     env["KT_VERSION_FILE"] = str(version_file)
     env["KT_EXE_NAME"] = args.name
+    # 让子进程同样以 UTF-8 输出，避免 PyInstaller 的告警文本触发编码问题
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     print(f"==> 构建 {args.name}.exe（v{__version__}）")
     result = subprocess.run(command, cwd=str(ROOT), env=env, check=False)
