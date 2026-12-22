@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags:
-      # 注意：GitHub 的 tag 过滤区分大小写，只写 "v*" 时 V3.0.0 不会触发
       - "v*"
       - "V*"
   workflow_dispatch:
@@ -18,69 +17,54 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install
-        run: pip install -e ".[dev]"
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: pytest
+        run: cargo test --all-targets
 
-      - name: Build exe
-        run: python scripts/build.py
+      - name: Build release exe
+        run: cargo build --release
+
+      - name: Smoke test version resource
+        shell: pwsh
+        run: |
+          $exe = "target/release/keyboard-typer.exe"
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "ProductVersion: $($info.ProductVersion)"
+          if ($info.ProductVersion -notmatch '^\d+\.\d+\.\d+') {
+            throw "exe 缺少版本资源"
+          }
+          & $exe --version
 
       - name: Checksum
         shell: pwsh
         run: |
-          $file = "dist/keyboard-typer.exe"
-          $hash = (Get-FileHash $file -Algorithm SHA256).Hash
-          $size = [math]::Round((Get-Item $file).Length / 1MB, 2)
-          "SHA256 ($([IO.Path]::GetFileName($file))) = $hash" | Out-File -Encoding utf8 dist/SHA256SUMS.txt
+          $exe = "target/release/keyboard-typer.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $size = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe dist/keyboard-typer.exe
+          "SHA256 (keyboard-typer.exe) = $hash" | Out-File -Encoding utf8 dist/SHA256SUMS.txt
           "大小：$size MB" | Out-File -Append -Encoding utf8 dist/SHA256SUMS.txt
 
       - name: Prepare release notes
-        shell: python
-        env:
-          PYTHONUTF8: "1"
+        shell: pwsh
         run: |
-          import os, pathlib, re
-
-          tag = os.environ["GITHUB_REF_NAME"]
-          version = tag.lstrip("vV")
-          out = pathlib.Path("build/release_body.md")
-          out.parent.mkdir(parents=True, exist_ok=True)
-
-          # 优先级：docs/releases/<tag>.md > CHANGELOG 对应段落 > 兜底文案
-          body, source = "", ""
-          for candidate in (
-              pathlib.Path(f"docs/releases/{tag}.md"),
-              pathlib.Path(f"docs/releases/v{version}.md"),
-              pathlib.Path(f"docs/releases/{version}.md"),
-          ):
-              if candidate.exists():
-                  body, source = candidate.read_text(encoding="utf-8").strip(), str(candidate)
-                  break
-
-          if not body:
-              changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
-              pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
-              match = re.search(pattern, changelog, re.S | re.M)
-              if match:
-                  body, source = match.group(1).strip(), "CHANGELOG.md"
-
-          if not body:
-              body, source = f"See CHANGELOG.md for {version}.", "fallback"
-
-          out.write_text(body + "\n", encoding="utf-8")
-          print(f"release notes: {source} ({len(body)} chars)")
+          $tag = $env:GITHUB_REF_NAME
+          $cl = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
+          $ver = $tag.TrimStart('v','V')
+          $m = [regex]::Match($cl, "(?ms)^## \[$([regex]::Escape($ver))\][^\n]*\n(.*?)(?=^## \[|\z)")
+          New-Item -ItemType Directory -Force build | Out-Null
+          if ($m.Success) { $m.Groups[1].Value.Trim() | Out-File -Encoding utf8 build/release_body.md }
+          else { "See CHANGELOG.md for $ver." | Out-File -Encoding utf8 build/release_body.md }
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          # 正文来自 docs/releases/<tag>.md（没有则回退到 CHANGELOG 段落）
           body_path: build/release_body.md
           files: |
             dist/keyboard-typer.exe
