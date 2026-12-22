@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提建议前可以先看 [docs/ROADMAP.md](https://github.com/Biana0215/keyboard-typer/blob/main/docs/ROADMAP.md)，避免与已有计划重复。
+        提建议前可以先看 README 的「路线图 / 已知限制」，避免与已有计划重复。
 
   - type: textarea
     id: problem

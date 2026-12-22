@@ -1,29 +1,12 @@
-# ---- Python ----
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
-build/
-dist/
-.venv/
-venv/
-env/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-htmlcov/
+# ---- Rust / Cargo ----
+/target/
+**/*.rs.bk
+*.pdb
 
-# ---- 本地产物 ----
-# _archive/ 存放重构前的旧源码与旧 exe，仅供本地追溯，不入库
-_archive/
+# ---- 本地产物与临时文件 ----
+.tmp/
 *.log
-# 本地一键推送辅助脚本，只在本机使用
-推送到GitHub.bat
-同步到GitHub.bat
-提交并推送.bat
-发版.bat
+*.tmp
 
 # ---- 编辑器 / 系统 ----
 .idea/
@@ -34,5 +17,5 @@ _archive/
 Thumbs.db
 desktop.ini
 
-# ---- 工作区私有数据 ----
-.workbuddy/
+# ---- 打包输出 ----
+/dist/

@@ -12,7 +12,7 @@ body:
     attributes:
       label: 版本
       description: 界面标题栏或 exe「属性 → 详细信息」中的版本号
-      placeholder: 例：3.0.0
+      placeholder: 例：4.0.0
     validations:
       required: true
 
@@ -21,8 +21,8 @@ body:
     attributes:
       label: 运行方式
       options:
-        - 下载的 exe
-        - 源码运行（python -m keyboard_typer）
+        - 下载的 exe（Release 附件）
+        - 源码运行（cargo run --release）
     validations:
       required: true
 
