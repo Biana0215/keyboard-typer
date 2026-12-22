@@ -224,7 +224,7 @@ cargo build --release        # 产物：target/release/keyboard-typer.exe
 ## 项目结构
 
 ```text
-keyboard-typer-rs/
+keyboard-typer/
 ├── Cargo.toml / Cargo.lock     # 依赖与发布配置（opt-level="s"、thin LTO、strip）
 ├── build.rs                    # Windows 图标与版本资源（winresource）
 ├── assets/                     # app.ico 与吉祥物 PNG 帧
@@ -248,7 +248,12 @@ keyboard-typer-rs/
 │   └── ui/                     # theme / mascot / panels / dialogs
 ├── docs/screenshots/           # README 截图
 ├── .github/workflows/          # CI 与 Release
-├── CHANGELOG.md
+├── .github/ISSUE_TEMPLATE/     # Bug / 功能建议模板
+├── CHANGELOG.md                # 版本记录（Release 正文来源）
+├── CONTRIBUTING.md             # 贡献指南（环境、规范、测试、发布）
+├── CODE_OF_CONDUCT.md          # 贡献者行为准则
+├── SECURITY.md                 # 安全策略与威胁模型
+├── .editorconfig
 └── LICENSE
 ```
 
